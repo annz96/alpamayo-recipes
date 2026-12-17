@@ -292,29 +292,32 @@ Measure both the weight synchronization duration and end-to-end efficiency on th
 
 ### 5.4.1 Experimental Design
 
-The experiments use `consumed_steps_per_gpu_hour` to compare end-to-end efficiency. The configurations include several of the optimizations in Section 5.3, including `render_video=false`, batch prefetching, and `NCCL_NET=IB`.
+The experiments use `consumed_steps_per_gpu_hour` to compare end-to-end efficiency. Each group uses selected optimizations from Section 5.3 according to its recipe, including `render_video=false` and `NCCL_NET=IB`. Batch prefetching is configured separately for each group and is disabled in the four-node 10B experiments.
 
 1. **Experiment A (2B, two nodes).** Measure a 6 + 10 baseline on 16 GPUs. Record efficiency, bottleneck metrics, `T_episode`, and `T_trainer`. Use Section 5.2.3 to predict the balance point, then measure adjacent GPU allocations.
 2. **Experiment B (2B, four nodes).** Keep the samples per trainer and concurrency per cell unchanged for the corresponding allocations, and scale to 32 GPUs to test the balance trend and efficiency per GPU-hour. First test 12 + 20, 14 + 18, and 16 + 16. Then retain the continuous ratio predicted from the two-node baseline to select and test nearby four-node allocations.
-3. **Experiment C (10B, two nodes).** Repeat the prediction and allocation sweep using 4 + 12 as the baseline. The workloads differ between experiments A and C, so compare changes against each experiment's own baseline.
+3. **Experiment C (10B, two nodes).** Keep the GPU count fixed at 16, use 4 + 12 as the baseline, and predict and test nearby allocations. The workloads differ between experiments A and C, so compare changes against each experiment's own baseline.
+4. **Experiment D (10B, four nodes).** Scale to 32 GPUs using Experiment C's dataset and training recipe. Compare an allocation obtained by doubling the best measured two-node allocation with the nearby candidate from the continuous ratio, and measure how efficiency per GPU-hour changes. See Table 5-14 for the results.
 
 All GPU allocations are written as **policy trainers + rollout cells**. Table 5-9 lists the experiment configurations.
 
 **Table 5-9. GPU allocation experiment configurations**
 
-| Setting | Experiment A (2B) | Experiment B (2B, four nodes) | Experiment C (10B) |
-| --- | --- | --- | --- |
-| Objective | Measure the baseline, predict the balance point, and test nearby allocations | Check whether the best allocation holds at a larger scale | Check whether the prediction holds with a different model |
-| Model and resources | Alpamayo 2 Edge (Edge CR3, CSD v2.0 recipe), 16 H20 GPUs on 2 nodes | Alpamayo 2 Edge, scaled to 32 H20 GPUs on 4 nodes | Alpamayo 1.5 10B, 16 H20 GPUs on 2 nodes |
-| GPU allocation | 6 + 10 (baseline), 5 + 11, 7 + 9, 8 + 8 | 12 + 20, 14 + 18, 16 + 16; additional tests at 13 + 19 and 15 + 17 | 4 + 12 (baseline), 5 + 11, 6 + 10, 8 + 8 |
-| Global batch | 48, 50, 49, and 48 for the listed allocations, with 8, 10, 7, and 6 per trainer (`n_generation=1`) | 96, 98, and 96 for 12 + 20, 14 + 18, and 16 + 16, with 8, 7, and 6 per trainer (`n_generation=1`). The 13 + 19 and 15 + 17 tests use 91 and 90 | Typically 48 (16 scenes × 3). The 5 + 11 run uses 45. The listed allocations use 12, 9, 8, and 6 per trainer |
-| Scenes and iterations | 20 scenes, 10 iterations | The same 20 scenes, 10 iterations; 50 passes through the scene pool provide 1,000 rollouts | 125 scenes from `perf_baseline`, 15 iterations |
+| Setting | Experiment A (2B, two nodes) | Experiment B (2B, four nodes) | Experiment C (10B, two nodes) | Experiment D (10B, four nodes) |
+| --- | --- | --- | --- | --- |
+| Objective | Measure the baseline, predict the balance point, and test nearby allocations | Check whether the best allocation holds at a larger scale | Check whether the prediction holds with a different model | Validate the allocation prediction and efficiency per GPU-hour at four nodes |
+| Model and resources | Alpamayo 2 Edge (Edge CR3, CSD v2.0 recipe), 16 H20 GPUs on 2 nodes | Alpamayo 2 Edge, scaled to 32 H20 GPUs on 4 nodes | Alpamayo 1.5 10B, 16 H20 GPUs on 2 nodes | Alpamayo 1.5 10B, scaled to 32 H20 GPUs on 4 nodes |
+| GPU allocation | 6 + 10 (baseline), 5 + 11, 7 + 9, 8 + 8 | 12 + 20, 14 + 18, 16 + 16; additional tests at 13 + 19 and 15 + 17 | 4 + 12 (baseline), 5 + 11, 6 + 10, 8 + 8 | 9 + 23, 10 + 22, 11 + 21, and 12 + 20 (Table 5-14) |
+| Global batch | 48, 50, 49, and 48 for the listed allocations, with 8, 10, 7, and 6 per trainer (`n_generation=1`) | 96, 98, and 96 for 12 + 20, 14 + 18, and 16 + 16, with 8, 7, and 6 per trainer (`n_generation=1`). The 13 + 19 and 15 + 17 tests use 91 and 90 | Typically 48 (16 scenes × 3). The 5 + 11 run uses 45. The listed allocations use 12, 9, 8, and 6 per trainer | 81, 90, 99, and 108, respectively, with nine per trainer (`n_generation=3`) |
+| Scenes and iterations | 20 scenes, 10 iterations | The same 20 scenes, 10 iterations; 50 passes through the scene pool provide 1,000 rollouts | 125 scenes from `perf_baseline`, 15 iterations | The same 125 scenes as Experiment C, 15 iterations |
 
 Experiments A and B use `n_generation=1` for system performance measurement. Section 5.1.3 describes the conditions for computing group-relative advantages. These results validate execution and efficiency, rather than policy convergence or driving-quality improvements. Experiment B uses four concurrent simulations per cell, with prefetching and `NCCL_NET=IB` enabled and MPS disabled. For corresponding allocations, both the GPU count and global batch double from two to four nodes, making this a weak-scaling comparison.
 
 ### 5.4.2 Experimental Validation
 
 #### Baselines and Predicted Balance Points
+
+Use the measured two-node baseline timings to estimate `k = rollout cells / trainers` as in Section 5.2.3. The continuous trainer fraction is `r = 1 / (1 + k)`. When scaling to `N` GPUs, keep `r`, calculate `N × r`, and test the whole-GPU allocations immediately below and above the estimate. This assumes trainer duration scales approximately linearly with samples per GPU and that supply capacity per cell stays constant.
 
 **Table 5-10. Baseline measurements and predicted allocations**
 
@@ -331,9 +334,11 @@ Experiments A and B use `n_generation=1` for system performance measurement. Sec
 | `perf/topology/inflight_fraction` | About 85% (full run) | About 91% |
 | GPU utilization (rollout cell / policy trainer) | About 52% / 98% | About 33% / 93% |
 | **Bottleneck** | **Trainer-bound** | **Trainer-bound** |
-| **Predicted balance point with 4 concurrent slots per cell** | `8 × 392 ÷ (4 × 645) ≈ 1.2`, or about 7.2 trainers. If the rollout side is 10% slower, the estimate drops to about 6.8. Test 7 + 9 | `12 × 244 ÷ (4 × 369) ≈ 2.0`, or about 5.3 trainers. Test 5 + 11 |
+| **Predicted continuous ratio `r` (trainer GPUs / total GPUs, four concurrent slots per cell)** | **`r ≈ 0.4513`**. For example, 16 GPUs give 7.22 trainers, rounding to **7 + 9**. With 32 GPUs, 14.44 trainers round to **14 + 18**. | **`r ≈ 0.3351`**. For example, 16 GPUs give 5.36 trainers, rounding to **5 + 11**. With 32 GPUs, 10.72 trainers round to **11 + 21**. |
 
-#### Experiment A · 2B Model
+#### Experiment A · Two-Node GPU Allocation with the 2B Model
+
+The 6 + 10 baseline measured `T_trainer ≈ 645.188 s` and `T_episode ≈ 392.248 s`. With eight rollouts per trainer and four concurrent slots per cell, `k ≈ 1.216` and `r ≈ 0.4513`. On 16 GPUs this gives 7.22 trainers, with nearby allocations of 7 + 9 and 8 + 8.
 
 **Table 5-11. GPU allocation for Alpamayo 2 Edge on two H20 nodes**
 
@@ -344,28 +349,30 @@ Experiments A and B use `n_generation=1` for system performance measurement. Sec
 | 7 + 9 | **712** (1.33× baseline, predicted 1.17×) | **19.6** (1.32×) |
 | 8 + 8 | 617 (1.16× baseline, predicted 1.10×) | 18.5 (1.25×) |
 
-- **7 + 9 gave the highest efficiency among the tested allocations** and was consistent with the predicted range of 6.8 to 7.2 trainers. Compared with the 6 + 10 baseline, it consumed about 32% more rollouts and 33% more valid steps per GPU-hour. Compared with 8 + 8, it consumed about 6% more rollouts and 15% more valid steps per GPU-hour. The rollout difference was slightly above the 1% to 3.5% run-to-run variation. The controller logs showed about a 5% difference in iteration duration, while the performance metrics showed about 17%. Report the measurement source when comparing these timings.
+- **7 + 9 gave the highest efficiency among the tested allocations** and was consistent with the prediction of 7.22 trainers. Compared with the 6 + 10 baseline, it consumed about 32% more rollouts and 33% more valid steps per GPU-hour. Compared with 8 + 8, it consumed about 6% more rollouts and 15% more valid steps per GPU-hour. The rollout difference was slightly above the 1% to 3.5% run-to-run variation. The controller logs showed about a 5% difference in iteration duration, while the performance metrics showed about 17%. Report the measurement source when comparing these timings.
 - **The bottleneck shifted between 7 + 9 and 8 + 8.** Trainer waiting fractions were 0%, 0%, 0.5%, and 25.5% for 5 + 11, 6 + 10, 7 + 9, and 8 + 8, respectively. The 7 + 9 configuration was close to balance. At 5 + 11, rollout cell GPU utilization was about 24%.
 
 #### Experiment B · Four-Node Scaling with the 2B Model
 
-All three configurations completed 10 training iterations. Table 5-12 uses the final 65% window from `alpagym-perf`, with all 32 allocated GPUs included in the denominator.
+Applying the baseline ratio `r ≈ 0.4513` from Experiment A to 32 GPUs predicts about 14.44 trainers. The nearby allocations are 14 + 18 and 15 + 17. Doubling the measured 7 + 9 allocation also gives 14 + 18. Keeping the continuous ratio identifies 15 + 17 as a second candidate.
 
 **Table 5-12. GPU allocation for Alpamayo 2 Edge on four H20 nodes**
 
 | GPU allocation | Valid steps per GPU-hour | Rollouts per GPU-hour |
 | --- | --- | --- |
 | 12 + 20 | 537.5 | 14.45 |
+| 13 + 19 | 652 | 17.7 |
 | **14 + 18 (scaled proportionally from 7 + 9 on two nodes)** | **706** | **19.6** |
+| 15 + 17 | 639 | 18.5 |
 | 16 + 16 | 617 | 18.15 |
 
-- **The four-node allocation trend agrees with Experiment A.** The highest efficiency in Experiment A was at 7 + 9; its four-node counterpart, 14 + 18, also had the highest efficiency among these three allocations. It consumed about 31% more valid steps and 36% more rollouts per GPU-hour than 12 + 20, and about 14% more valid steps and 8% more rollouts than 16 + 16. This supports Experiment A's approach of balancing training and rollout resources; repeat runs are still needed to establish the range of gains.
-- **The bottleneck shift also agrees with Experiment A.** Like 6 + 10 on two nodes, 12 + 20 was trainer-bound, with no trainer waiting for data. Like 8 + 8, 16 + 16 became rollout-bound, with trainers waiting about 26% of the time. The 14 + 18 allocation was between them, with no data waiting and a remaining training-side constraint, motivating tests closer to the balance point.
+- **The four-node allocation trend agrees with Experiment A.** The highest efficiency in Experiment A was at 7 + 9. Its four-node counterpart, 14 + 18, had the highest efficiency among all tested four-node allocations, close to the predicted 14.44 trainers. It consumed about 31% more valid steps and 36% more rollouts per GPU-hour than 12 + 20, and about 14% more valid steps and 8% more rollouts than 16 + 16. This supports Experiment A's approach of balancing training and rollout resources; repeat runs are still needed to establish the range of gains.
+- **The bottleneck shift also agrees with Experiment A.** Like 6 + 10 on two nodes, 12 + 20 was trainer-bound, with no trainer waiting for data. Like 8 + 8, 16 + 16 became rollout-bound, with trainers waiting about 26% of the time. At 14 + 18, trainers did not wait for data and training remained the main constraint. At 15 + 17, trainers waited 16% of the time, indicating that rollout supply had begun to limit throughput.
 - **Scaling from two to four nodes was close to linear.** For 7 + 9 → 14 + 18, both the GPU count and global batch doubled. Valid steps per GPU-hour remained close, changing from 712 to 706, while total throughput reached about 1.98× the two-node value. This indicates good scalability for this workload between two and four nodes.
 
-**Data quality and traceability.** Table 5-12 uses jobs 84036 and 85475 for 12 + 20, 78653 for 14 + 18, and 85483 and 85486 for 16 + 16. Each completed actual training steps 1–10, and each report confirmed 32 GPUs. Canceled runs and runs that failed before the first training step are excluded. The original steady-state reports retain availability warnings: 20 targets in each 12 + 20 run, eight in 14 + 18, and 11 in the first 16 + 16 run. The first 12 + 20 run and second 16 + 16 run also report incomplete policy callback attribution. Some gaps occurred near shutdown; these limitations remain relevant. The report windows and primary metrics were not replaced with values recalculated from logs.
+#### Experiment C · Two-Node GPU Allocation with the 10B Model
 
-#### Experiment C · 10B Model
+The 4 + 12 baseline measured `T_trainer ≈ 369 s` and `T_episode ≈ 244 s`. With 12 rollouts per trainer and four concurrent slots per cell, `k ≈ 1.984` and `r ≈ 0.3351`. On 16 GPUs this gives 5.36 trainers, with nearby allocations of 5 + 11 and 6 + 10.
 
 **Table 5-13. GPU allocation for Alpamayo 1.5 10B on two H20 nodes**
 
@@ -376,49 +383,41 @@ All three configurations completed 10 training iterations. Table 5-12 uses the f
 | 6 + 10 | 1,330 (1.26× baseline, about 1,270 predicted) | 32.7 (1.18×) |
 | 8 + 8 | 1,070 (1.01× baseline, about 1,020 predicted) | 25.3 (0.92×) |
 
-- **5 + 11 and 6 + 10 consumed rollouts at nearly the same rate** (32.8 vs. 32.7 per GPU-hour), consistent with the prediction of about 5.3 trainers. The 5 + 11 allocation had the highest valid step consumption among the tested configurations. Compared with the 4 + 12 baseline, it consumed about 31% more valid steps and 19% more rollouts per GPU-hour.
+- **5 + 11 and 6 + 10 consumed rollouts at nearly the same rate** (32.8 vs. 32.7 per GPU-hour), consistent with the prediction of 5.36 trainers. The 5 + 11 allocation had the highest valid step consumption among the tested configurations. Compared with the 4 + 12 baseline, it consumed about 31% more valid steps and 19% more rollouts per GPU-hour.
 - **The bottleneck shifted between 5 + 11 and 6 + 10.** Trainer waiting fractions were 0%, 1%, 22%, and 55% for 4 + 12, 5 + 11, 6 + 10, and 8 + 8, respectively.
 
-#### Experiment Summary
+#### Experiment D · Four-Node Scaling with the 10B Model
 
-On two H20 nodes, both the 2B and 10B models consumed the most valid steps per GPU-hour near their predicted balance points. Their best allocations differed. After changing the model, pipeline, or node count, use measured rollout and trainer durations to estimate a continuous balance ratio, then test nearby whole-GPU allocations. In the four-node 2B experiments, 14 + 18 had the highest efficiency among the original three allocations and retained about 99.2% of the per-GPU valid-step efficiency of 7 + 9 on two nodes. Section 5.4.3 reports the additional nearby allocations. Compare allocations by valid steps consumed per GPU-hour and use the trainer waiting fraction to identify when the bottleneck shifts from training to rollout supply.
+Applying the baseline ratio `r ≈ 0.3351` from Experiment C to 32 GPUs predicts about 10.72 trainers, with nearby allocations of 10 + 22 and 11 + 21. Doubling the measured 5 + 11 allocation also gives 10 + 22. The 9 + 23 and 12 + 20 runs extend the comparison to allocations with fewer and more trainers.
 
-### 5.4.3 Refining GPU Allocation: A Continuous Ratio Instead of Proportional Scaling
+The four-node runs retain the 10B dataset and training recipe: 125 scenes, GRPO, `replay_optimization_iterations=1`, `n_generation=3`, four concurrent simulations per cell, and batch prefetching disabled. Each trainer consumes nine rollouts, giving global batches of 81, 90, 99, and 108. Each run completed 15 training iterations. Metrics use the original final-65% `alpagym-perf` window and all 32 H20 GPUs.
 
-**Approach**
-
-Use the two-node baseline measurements to calculate the continuous balance ratio from Section 5.2.3 and retain that value. For four nodes, multiply the same ratio by 32 GPUs and test nearby whole-GPU allocations, rather than rounding the two-node prediction before scaling it proportionally.
-
-Let `k = rollout cells / trainers` and let the trainer fraction of all GPUs be `r = 1 / (1 + k)`. With `N` GPUs, the predicted trainer count is `N × r`; rounding down and up gives the candidate allocations. This estimate assumes trainer duration scales approximately linearly with samples per trainer and that per-cell supply capacity remains unchanged.
-
-**Experiment Configuration**
-
-The two-node 2B baseline at 6 + 10 measured `T_trainer ≈ 645.188 s` and `T_episode ≈ 392.248 s`, with eight rollouts per trainer and four concurrent simulations per cell:
-
-`k = 8 × 392.248 / (4 × 645.188) ≈ 1.216`
-
-`r = 1 / (1 + k) ≈ 0.4513`
-
-Retaining this ratio gives the following balance estimates:
-
-| Resources | Trainer fraction `r` | Predicted trainer count | Nearby allocations (trainers + rollout cells) |
-| --- | --- | --- | --- |
-| Two nodes, 16 GPUs | 0.4513 | 7.22 | 7 + 9, 8 + 8 |
-| Four nodes, 32 GPUs | 0.4513 | 14.44 | 14 + 18, 15 + 17 |
-
-Under this model, with the global batch held fixed when comparing candidate allocations at a given scale and per-cell supply capacity unchanged, **the highest throughput is expected at 7 + 9 on two nodes and near 14 + 18 on four nodes**. The predicted four-node throughput is very close for 14 + 18 and 15 + 17, so both should be tested. Retaining the continuous ratio identifies nearby candidates that could be missed by proportionally scaling an already rounded allocation; measured throughput determines the final choice.
-
-**Experiment Summary**
-
-**Two nodes:** See Experiment A, Table 5-11, “GPU allocation for Alpamayo 2 Edge on two H20 nodes.” The 7 + 9 allocation had the highest throughput among those tested, consistent with the prediction of 7.22 trainers.
-
-**Four nodes:**
+**Table 5-14. GPU allocation for Alpamayo 1.5 10B on four H20 nodes**
 
 | GPU allocation | Valid steps per GPU-hour | Rollouts per GPU-hour |
 | --- | --- | --- |
-| 13 + 19 | 652 | 17.7 |
-| 14 + 18 | **706** | **19.6** |
-| 15 + 17 | 639 | 18.5 |
-| 16 + 16 | 617 | 18.15 |
+| 9 + 23 | 1,170 | 27.5 |
+| **10 + 22** | **1,250** | **29.6** |
+| 11 + 21 | 1,200 | 28.2 |
+| 12 + 20 | 1,200 | 28.4 |
 
-**14 + 18 had the highest throughput among the tested allocations, consistent with the predicted balance point of about 14.44 trainers.** The 15 + 17 allocation consumed fewer valid steps and rollouts per GPU-hour than 14 + 18, with trainers waiting for data 16% of the time, indicating a rollout-supply constraint. These additional tests did not identify an allocation with higher throughput than 14 + 18.
+- **10 + 22 had the highest throughput among the four tested allocations.** Compared with 10 + 22, 9 + 23 consumed about 6.4% fewer valid steps and 7.1% fewer rollouts per GPU-hour. Valid step consumption per GPU-hour was also lower at 11 + 21 and 12 + 20.
+- **9 + 23 and 10 + 22 were both trainer-bound.** Trainers spent 0% of their time waiting for data in both runs. With 11 or 12 trainers, waiting rose to 9% and 20%, respectively, as rollout supply became more limiting.
+- **Per-GPU efficiency decreased from two to four nodes.** The 5 + 11 → 10 + 22 comparison keeps nine rollouts per trainer while doubling both the GPU count and global batch. Valid steps per GPU-hour changed from 1,385 to 1,250, retaining about 90%. The continuous ratio helps select nearby candidates; efficiency and the best whole-GPU allocation must still be measured after scaling.
+
+#### Experiment Summary
+
+The four experiments use trainer and rollout timings from the two-node baselines to estimate the continuous fraction of GPUs assigned to trainers. They then test the resulting allocations on two and four nodes.
+
+**Experiments A and C validated the allocation prediction at the baseline scale.** On the same 16 GPUs, the predicted trainer counts were 7.22 for 2B and 5.36 for 10B. The corresponding integer allocations, 7 + 9 and 5 + 11, had the highest measured throughput among those tested for each model.
+
+**Experiments B and D showed that the two-node ratios can guide allocation selection on four nodes.** Applying the same ratios to 32 GPUs predicted 14.44 trainers for 2B and 10.72 for 10B. The highest measured throughput came from 14 + 18 and 10 + 22, both among the adjacent integer allocations for their model. A two-node baseline can therefore narrow the four-node search. Measure throughput for the allocations on both sides of the prediction to choose between them.
+
+##### Further Optimization
+
+- **Use system throughput to choose the allocation, and use GPU utilization and waiting time to identify bottlenecks.** In Experiment D, 9 + 23 had higher trainer GPU utilization, but 10 + 22 achieved the highest throughput and its trainers spent no time waiting for data. Start from 10 + 22 and profile the training side first.
+- **Rebalance GPU allocation after speeding up either side.** If faster training leaves trainers waiting for data, test assigning more GPUs to rollout. If faster rollout can keep trainers supplied with fewer GPUs, test assigning the freed GPUs to training. Remeasure both durations, recalculate the continuous ratio, and compare measured throughput at the original allocation and the new candidates.
+
+![Trainer and rollout GPU utilization and normalized throughput for Experiments A–D](assets/alpagym_gpu_utilization_abcd.png)
+
+**Figure 5-5. GPU utilization and normalized throughput for Experiments A–D.** The left axis shows mean GPU utilization for each role. The right axis shows valid steps consumed per GPU-hour, normalized to the best value within each experiment. Each point uses the final 65% of the corresponding run and averages repeats where available.
